@@ -161,7 +161,7 @@ static class Core {
 
     // ---- everything from the internet
     class Source { public int N; public string Kind, Sha, Url, Prefix; public long Size; } // 1|zip or file|bytes|sha|address|folder that a zip opens into
-    const int Piece = 8 << 20;
+    const int Piece = 8 << 20; const long Slice = 192L << 20; // an address with {0} in it is a file kept in slices of this size
     static string Hash(string p, CancellationToken stop) {
         var buf = new byte[1 << 20];
         using (var sha = SHA256.Create()) using (var f = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16)) {
@@ -239,7 +239,8 @@ static class Core {
                 while (bad == null && !stop.IsCancellationRequested && todo.TryDequeue(out i)) for (int t = 0; ; t++) {
                     long mine = 0;
                     try {
-                        var q = (HttpWebRequest)WebRequest.Create(s.Url); q.UserAgent = "Diqqa-Setup"; q.Timeout = q.ReadWriteTimeout = 45000; q.AddRange((long)i * Piece, (long)i * Piece + size(i) - 1);
+                        bool cut = s.Url.Contains("{0}"); long at = (long)i * Piece, from = cut ? at % Slice : at;
+                        var q = (HttpWebRequest)WebRequest.Create(cut ? s.Url.Replace("{0}", (at / Slice).ToString("00")) : s.Url); q.UserAgent = "Diqqa-Setup"; q.Timeout = q.ReadWriteTimeout = 45000; q.AddRange(from, from + size(i) - 1);
                         var data = new MemoryStream((int)size(i));
                         using (var r = (HttpWebResponse)q.GetResponse()) using (var a = r.GetResponseStream()) {
                             if (r.StatusCode != HttpStatusCode.PartialContent && count > 1) throw new IOException("no ranges");
