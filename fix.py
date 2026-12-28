@@ -3,7 +3,7 @@ a program of its own (stable-diffusion.cpp). It is 7 GB, so it is fetched the fi
 import hashlib, json, os, random, re, shutil, subprocess, threading, time, urllib.request, zipfile
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image, ImageChops, ImageFilter
 
 HF, SD = "https://huggingface.co/", "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1352-400a530/"
 FILES = [  # where it goes, where it comes from, bytes, sha256
@@ -17,6 +17,7 @@ TOTAL, PIECE = sum(f[2] for f in FILES), 16 << 20
 HIDDEN = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 TAIL = (" Photorealistic, correct human anatomy, no green left. Any skin is smooth, soft and even, of the same age and tone as the skin next to it: "
         "no wrinkles, no creases, no veins, no body hair. Keep everything else exactly the same.")
+HAND = "the hand of this person, joined to the wrist, one thumb and four fingers in a natural pose"
 PLAIN = "Replace the green area with what naturally belongs there, so the photo looks complete and real."
 
 
@@ -218,8 +219,20 @@ def like(new, was, m):
         w = np.exp(-d) + 1e-9
         fix[i:i + 512] = w @ B / w.sum(-1, keepdims=True)
     fix = fix.reshape(n.shape).clip(-45, 45)
-    big = np.stack([np.asarray(Image.fromarray(fix[..., c]).resize((W, H), Image.BICUBIC)) for c in range(3)], -1)
+    calm = (max(4, size[0] // 6), max(4, size[1] // 6))  # changes slowly: a pale fingertip must not take the colour of the sky behind it
+    big = np.stack([np.asarray(Image.fromarray(fix[..., c]).resize(calm, Image.BOX).resize((W, H), Image.BICUBIC)) for c in range(3)], -1)
     return new + big
+
+
+def reach(new, was, m):
+    """The marks, and what grew out of them: a thumb drawn on past the edge must not be cut there."""
+    soft = lambda im: np.asarray(im.filter(ImageFilter.GaussianBlur(2.5))).astype(np.float32)
+    moved = Image.fromarray(((np.abs(soft(new) - soft(was)).max(-1) > 26) * 255).astype(np.uint8))
+    moved = moved.filter(ImageFilter.MinFilter(5)).filter(ImageFilter.MaxFilter(7))
+    area = m
+    for _ in range(round(max(m.size) * 0.1 / 2)):  # a tenth of the drawing at most
+        area = ImageChops.lighter(area, ImageChops.darker(area.filter(ImageFilter.MaxFilter(5)), moved))
+    return area
 
 
 def repair(root, work, eng, out, mask, words="", progress=None, alive=None, count=3):
@@ -274,25 +287,27 @@ def repair(root, work, eng, out, mask, words="", progress=None, alive=None, coun
         print(t[-3000:], flush=True)
         raise RuntimeError("out of memory" if re.search("out of memory|failed to allocate|alloc.*fail", t, re.I) else f"repair stopped ({run.returncode})")
 
-    # only what is marked goes into the picture, with a narrow soft edge
+    # what is marked goes into the picture, and what was drawn on past its edge, with a narrow soft edge
+    was, inside = np.asarray(part).astype(np.float32), np.asarray(m, np.float32) / 255
+    news, areas = [], []
+    for i in range(count):
+        with Image.open(made % i) as im:
+            new = like(np.asarray(im.convert("RGB")).astype(np.float32), was, inside)
+        news.append(Image.fromarray(new.clip(0, 255).round().astype(np.uint8)))
+        areas.append(reach(news[-1], part, m))
     grow = max(3, round(small[0] * 0.015) // 2 * 2 + 1)
-    soft = m.filter(ImageFilter.MaxFilter(grow)).filter(ImageFilter.GaussianBlur(small[0] * 0.007))
-    x0, y0, x1, y1 = m.filter(ImageFilter.MaxFilter(grow)).getbbox()
+    x0, y0, x1, y1 = zip(*(r.filter(ImageFilter.MaxFilter(grow)).getbbox() for r in areas))
     pad = 24
-    x0, y0, x1, y1 = max(0, x0 - pad), max(0, y0 - pad), min(small[0], x1 + pad), min(small[1], y1 + pad)
+    x0, y0, x1, y1 = max(0, min(x0) - pad), max(0, min(y0) - pad), min(small[0], max(x1) + pad), min(small[1], max(y1) + pad)
     fx, fy = w / small[0], h / small[1]
     place = [round(x0 * fx), round(y0 * fy), round(x1 * fx), round(y1 * fy)]
     pw, ph = place[2] - place[0], place[3] - place[1]
     under = old.crop(place)
-    edge = soft.crop((x0, y0, x1, y1)).resize((pw, ph), Image.BICUBIC)
-    was = np.asarray(part).astype(np.float32)
     res = []
-    for i in range(count):
-        with Image.open(made % i) as im:
-            new = np.asarray(im.convert("RGB")).astype(np.float32)
-        new = like(new, was, np.asarray(m, np.float32) / 255)
-        new = Image.fromarray(new.clip(0, 255).round().astype(np.uint8)).crop((x0, y0, x1, y1))
-        if fx > 1.15:  # the finished picture is sharper than the drawing: enlarge it like the rest of the picture
+    for i, (new, r) in enumerate(zip(news, areas)):
+        edge = r.filter(ImageFilter.MaxFilter(grow)).filter(ImageFilter.GaussianBlur(small[0] * 0.007)).crop((x0, y0, x1, y1)).resize((pw, ph), Image.BICUBIC)
+        new = new.crop((x0, y0, x1, y1))
+        if fx > 1.35:  # the finished picture is sharper than the drawing: enlarge it like the rest of the picture
             s = min(fx, 1600 / max(new.size))
             step = (lambda f, _, i=i: progress(0.85 + 0.15 * (i + f) / count)) if progress else None
             if s > 1.05:

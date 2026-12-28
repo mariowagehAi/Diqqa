@@ -479,6 +479,22 @@ def find_people(img):
     return out
 
 
+def find_hands(img):
+    """Where the middle of each hand is: a little past the wrist, on the line from the elbow."""
+    w = os.path.join(M, "person", "yolo11s-pose.pt")
+    if not os.path.exists(w):
+        return []
+    from ultralytics import YOLO
+    net, out = YOLO(w), []
+    for size in (1280, 640):
+        for p in net.predict(img, imgsz=size, conf=0.35, verbose=False, device="cpu")[0].keypoints.data.tolist():
+            for e, h in ((7, 9), (8, 10)):
+                if len(p) > h and p[h][2] > 0.4:
+                    k = 0.35 if p[e][2] > 0.4 else 0
+                    out.append((p[h][0] + k * (p[h][0] - p[e][0]), p[h][1] + k * (p[h][1] - p[e][1])))
+    return out
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("input"); ap.add_argument("output")

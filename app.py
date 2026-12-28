@@ -231,7 +231,14 @@ class Worker(threading.Thread):
                     if self.stop.is_set():
                         raise Stopped
                 with Image.open(file_of(it, "mask.png")) as im:
-                    new = fix.repair(pack.root, os.path.join(DATA, it["id"]), eng, out, im.convert("L"), t["words"], progress, alive)
+                    marks, words = im.convert("L"), t["words"]
+                if not words.strip():  # a hand that is marked whole cannot be seen by the one who draws: without a word it would be left out
+                    from engine import find_hands
+                    k = marks.width / src.width, marks.height / src.height
+                    at = lambda p: (min(marks.width - 1, max(0, int(p[0] * k[0]))), min(marks.height - 1, max(0, int(p[1] * k[1]))))
+                    if any(marks.getpixel(at(p)) > 100 for p in find_hands(src)):
+                        words = fix.HAND
+                new = fix.repair(pack.root, os.path.join(DATA, it["id"]), eng, out, marks, words, progress, alive)
             else:
                 new = eng.touch(out, src, (x, y, w, h), "head" if head else "all", progress)
             for n, (p, _) in enumerate(new):
