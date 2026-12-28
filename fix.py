@@ -17,7 +17,7 @@ TOTAL, PIECE = sum(f[2] for f in FILES), 16 << 20
 HIDDEN = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 TAIL = (" Photorealistic, correct human anatomy, no green left. Any skin is smooth, soft and even, of the same age and tone as the skin next to it: "
         "no wrinkles, no creases, no veins, no body hair. Keep everything else exactly the same.")
-HAND = "the hand of this person, joined to the wrist, one thumb and four fingers in a natural pose"
+HAND = "an open hand waving, palm facing the camera, five separate fingers, warm even light"
 PLAIN = "Replace the green area with what naturally belongs there, so the photo looks complete and real."
 
 
