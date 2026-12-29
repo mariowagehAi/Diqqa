@@ -98,6 +98,13 @@ static class Core {
     // what the graphics card can do: null text means fine
     public static void WaitClosed(string dir) { for (int i = 0; i < 120 && Running(dir); i++) Thread.Sleep(500); }
 
+    public static bool Never; // a card that will not do at all: then nothing is downloaded. Something the user can put right, such as an old driver, only warns
+    static bool Nvidia() { // is there such a card in this PC, even without a working driver?
+        try { using (var k = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"))
+            foreach (string n in k.GetSubKeyNames()) try { using (var c = k.OpenSubKey(n)) if (((c.GetValue("DriverDesc") as string) + (c.GetValue("MatchingDeviceId") as string)).ToUpperInvariant().Contains("NVIDIA") || ((c.GetValue("MatchingDeviceId") as string) ?? "").ToUpperInvariant().Contains("VEN_10DE")) return true; } catch { }
+        } catch { return true; }
+        return false;
+    }
     public static string Card(out bool fits) {
         fits = false;
         try {
@@ -106,12 +113,12 @@ static class Core {
                 var f = p.StandardOutput.ReadLine().Split(','); p.WaitForExit(5000);
                 string name = f[0].Replace("NVIDIA", "").Replace("GeForce", "").Trim(); int mb = int.Parse(f[1]); int drv = int.Parse(f[2].Trim().Split('.')[0]);
                 double cap = double.Parse(f[3], System.Globalization.CultureInfo.InvariantCulture);
-                if (cap < 7.5) return "كارت " + name + " قديم على البرنامج. محتاج GTX 1660 أو RTX 2060 أو أحدث.";
+                if (cap < 7.5) { Never = true; return "كارت " + name + " قديم على البرنامج. محتاج GTX 1660 أو RTX 2060 أو أحدث."; }
                 if (drv < 580) return "تعريف كارت " + name + " قديم. حدّثه من برنامج NVIDIA App قبل ما تشغّل دِقّة.";
-                if (mb < 5500) return "كارت " + name + " ذاكرته " + Math.Round(mb / 1024.0) + " جيجا، والبرنامج محتاج 6.";
+                if (mb < 5500) { Never = true; return "كارت " + name + " ذاكرته " + Math.Round(mb / 1024.0) + " جيجا، والبرنامج محتاج 6."; }
                 fits = true; return "كارت " + name + " مناسب";
             }
-        } catch { return "مش لاقي كارت NVIDIA. البرنامج هيتسطّب بس مش هيرسم من غيره."; }
+        } catch { if (Nvidia()) return "تعريف كارت NVIDIA مش شغال. سطّبه من برنامج NVIDIA App قبل ما تشغّل دِقّة."; Never = true; return "مش لاقي كارت NVIDIA على الجهاز ده، والبرنامج مش هيشتغل من غيره."; }
     }
 
     // a folder that is not ours is never written over
@@ -335,13 +342,13 @@ static class Core {
 
 class Wizard : Window {
     T Get<T>(string n) where T : class { return (T)root.FindName(n); }
-    FrameworkElement root; string dir; long size; bool busy, again; readonly bool removing; CancellationTokenSource stop = new CancellationTokenSource();
+    FrameworkElement root; string dir; long size; bool busy, again, seen; bool Stopped { get { return Core.Web && Core.Never; } } readonly bool removing; CancellationTokenSource stop = new CancellationTokenSource();
 
     static string Text(string name) { using (var r = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream(name), Encoding.UTF8)) return r.ReadToEnd(); }
     static FontFamily Font() { // Windows reads a font only from a file
         string d = Path.Combine(Path.GetTempPath(), "diqqa-setup-font"); Directory.CreateDirectory(d);
         foreach (string f in new[] { "plex-Medium.ttf", "plex-Bold.ttf" })
-            try { using (var a = Assembly.GetExecutingAssembly().GetManifestResourceStream(f)) using (var b = File.Create(Path.Combine(d, f))) a.CopyTo(b); } catch { }
+            try { using (var a = Assembly.GetExecutingAssembly().GetManifestResourceStream(f)) { var had = new FileInfo(Path.Combine(d, f)); if (!had.Exists || had.Length != a.Length) using (var b = File.Create(had.FullName)) a.CopyTo(b); } /* another Setup window may be reading it */ } catch { }
         return new FontFamily(new Uri(d + "\\"), "./#IBM Plex Sans Arabic, ./#IBM Plex Sans Arabic Medium, Segoe UI");
     }
 
@@ -369,7 +376,13 @@ class Wizard : Window {
             else Say(Core.Installed() == null ? "تسطيب دِقّة" : "تحديث دِقّة", "بيكبّر الصور ويزوّد التفاصيل الناقصة، وكله على جهازك.");
             if (Core.Update || Core.Installed() != null) Get<Button>("go").Content = "حدّث"; Show(dir);
             bool ok = false; string t = null;
-            Task.Run(() => { t = Core.Card(out ok); Dispatcher.BeginInvoke((Action)(() => { Get<TextBlock>("card").Text = t; Mark("cardIcon", ok); })); });
+            Task.Run(() => {
+                var look = Task.Run(() => { bool f; string x = Core.Card(out f); ok = f; t = x; }); look.Wait(15000); // nvidia-smi can hang
+                Dispatcher.BeginInvoke((Action)(() => {
+                    seen = true; Get<TextBlock>("card").Text = t ?? "ماقدرتش أعرف نوع كارت الشاشة."; Mark("cardIcon", ok); if (!Core.Update) Show(dir);
+                    if (Stopped) Say("الجهاز ده مش مناسب", "كارت الشاشة مش هيشغّل دِقّة، فمش هننزّل حاجة على الفاضي.");
+                }));
+            });
         } catch (Exception e) { Fail(e); Get<Button>("go").Visibility = Visibility.Collapsed; }
     }
     void Say(string h, string p) { Get<TextBlock>("head").Text = h; Get<TextBlock>("sub").Text = p; }
@@ -385,7 +398,7 @@ class Wizard : Window {
         }
         Get<TextBlock>("path").Text = d; long free = Core.Free(d), need = size + (1L << 30); bool ok = free > need || Core.Installed() == d;
         Get<TextBlock>("space").Text = ok ? "محتاج " + Core.Gb(size) + "، والفاضي " + Core.Gb(free) : "المساحة مش كفاية: محتاج " + Core.Gb(need) + "، والفاضي " + Core.Gb(free);
-        Mark("spaceIcon", ok); Get<Button>("go").IsEnabled = ok;
+        Mark("spaceIcon", ok); Get<Button>("go").IsEnabled = ok && (seen || !Core.Web) && !Stopped;
     }
     void Browse() {
         using (var f = new System.Windows.Forms.FolderBrowserDialog { Description = "اختار مكان البرنامج" })
@@ -422,7 +435,7 @@ class Wizard : Window {
             if (a.Contains("/open")) { new Application().Run(new Wizard(false, at)); return 0; }
             try { Core.WaitClosed(at); Core.Install(at, false, (f, t) => { }, CancellationToken.None); return 0; } catch (Exception e) { Log(e); return 1; }
         }
-        if (q >= 0) { try { Core.Install(Core.Target(a.Length > q + 1 && !a[q + 1].StartsWith("/") ? a[q + 1] : Core.Suggest(Core.Read().Sum(i => i.Size))), !a.Contains("/nodesktop"), (f, t) => { }, CancellationToken.None); return 0; } catch (Exception e) { Log(e); return 1; } }
+        if (q >= 0) { try { bool fine; if (Core.Web) { string no = Core.Card(out fine); if (Core.Never) throw new Exception(no); } Core.Install(Core.Target(a.Length > q + 1 && !a[q + 1].StartsWith("/") ? a[q + 1] : Core.Suggest(Core.Read().Sum(i => i.Size))), !a.Contains("/nodesktop"), (f, t) => { }, CancellationToken.None); return 0; } catch (Exception e) { Log(e); return 1; } }
         new Application().Run(new Wizard(a.Contains("/uninstall"))); return 0;
     }
     static void Log(Exception e) { File.WriteAllText(Path.Combine(Path.GetTempPath(), "diqqa-setup.log"), e.ToString()); }
